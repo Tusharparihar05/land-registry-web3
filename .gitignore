@@ -1,10 +1,17 @@
 node_modules
+frontend/node_modules
+frontend/build
 .env
+.env.local
+frontend/.env
+frontend/.env.local
+.DS_Store
+frontend/.DS_Store
 
 # Hardhat files
 /cache
 /artifacts
-
+/ganache_db
 
 # TypeChain files
 /typechain

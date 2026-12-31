@@ -1,10 +1,19 @@
 {
   "localhost": {
-    "LandRegistry": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
-    "LandToken": ""
+    "LandRegistry": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+    "chainId": 31337
   },
-  "polygon_mumbai": {
+  "polygon_amoy": {
+    "LandRegistry": "0x624ce74E25514b40DB236f4e89d53DD53506eb26",
+    "chainId": 80002,
+    "deployedAt": "2026-12-31T14:54:03.121Z"
+  },
+  "sepolia": {
     "LandRegistry": "",
-    "LandToken": ""
+    "chainId": 11155111
+  },
+  "polygon_mainnet": {
+    "LandRegistry": "",
+    "chainId": 137
   }
 }

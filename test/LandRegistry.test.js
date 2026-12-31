@@ -51,6 +51,10 @@ describe("LandRegistry — Full Test Suite", function () {
       await expect(Factory.deploy(gov.address, ZERO))
         .to.be.revertedWith("Invalid bank address");
     });
+
+    it("1.5 has default platform fee percent of 2", async () => {
+      expect(await contract.platformFeePercent()).to.equal(2n);
+    });
   });
 
   // ═══════════════════════════════════════════
@@ -161,6 +165,54 @@ describe("LandRegistry — Full Test Suite", function () {
       expect(hist[0].newOwner).to.equal(owner1.address);
       expect(hist[0].price).to.equal(0n); // ✅ Use BigInt literal 0n
     });
+
+    it("2.11 government can register a land parcel with title", async () => {
+      await expect(
+        contract.connect(gov).registerLandFull(
+          2, owner1.address, "26.9124,75.7873", 500, "ipfs://docHash1", "Deed Title 1"
+        )
+      ).to.emit(contract, "LandRegistered")
+       .withArgs(2, owner1.address);
+
+      const land = await contract.getLandDetails(2);
+      expect(land.owner).to.equal(owner1.address);
+      expect(land.title).to.equal("Deed Title 1");
+      expect(Number(land.areaSqMeters)).to.equal(500);
+      expect(land.isRegistered).to.be.true;
+    });
+
+    it("2.12 non-government cannot register land with registerLandFull", async () => {
+      await expect(
+        contract.connect(stranger).registerLandFull(
+          2, owner1.address, "26.9124,75.7873", 500, "ipfs://docHash1", "Title"
+        )
+      ).to.be.revertedWith("Only government can do this");
+    });
+
+    it("2.13 registerLandFull reverts if title is empty", async () => {
+      await expect(
+        contract.connect(gov).registerLandFull(
+          2, owner1.address, "26.9124,75.7873", 500, "ipfs://docHash1", ""
+        )
+      ).to.be.revertedWith("Title required");
+    });
+
+    it("2.14 registerLandFull reverts if owner address is zero", async () => {
+      await expect(
+        contract.connect(gov).registerLandFull(
+          2, ZERO, "26.9124,75.7873", 500, "ipfs://docHash1", "Title"
+        )
+      ).to.be.revertedWith("Invalid owner address");
+    });
+
+    it("2.15 first history entry is recorded on registerLandFull", async () => {
+      await contract.connect(gov).registerLandFull(
+        2, owner1.address, "26.9124,75.7873", 500, "ipfs://hash", "Title"
+      );
+      const hist = await contract.getLandHistory(2);
+      expect(hist.length).to.equal(1);
+      expect(hist[0].transferType).to.equal("REGISTRATION");
+    });
   });
 
   // ═══════════════════════════════════════════
@@ -239,6 +291,29 @@ describe("LandRegistry — Full Test Suite", function () {
       await expect(
         contract.connect(stranger).cancelListing(1)
       ).to.be.revertedWith("You are not the owner");
+    });
+
+    it("3.10 owner can cancel listing using cancelSale alias", async () => {
+      await contract.connect(owner1).listForSale(1, ETH(1));
+      await expect(
+        contract.connect(owner1).cancelSale(1)
+      ).to.emit(contract, "SaleCancelled").withArgs(1);
+
+      const land = await contract.getLandDetails(1);
+      expect(land.isForSale).to.be.false;
+    });
+
+    it("3.11 non-owner cannot cancel listing using cancelSale alias", async () => {
+      await contract.connect(owner1).listForSale(1, ETH(1));
+      await expect(
+        contract.connect(stranger).cancelSale(1)
+      ).to.be.revertedWith("You are not the owner");
+    });
+
+    it("3.12 cannot cancel listing using cancelSale when not listed", async () => {
+      await expect(
+        contract.connect(owner1).cancelSale(1)
+      ).to.be.revertedWith("Land is not listed for sale");
     });
   });
 
@@ -350,6 +425,18 @@ describe("LandRegistry — Full Test Suite", function () {
 
       const land = await contract.getLandDetails(1);
       expect(land.owner).to.equal(buyer.address);
+    });
+
+    it("4.12 excess payment is refunded to the buyer", async () => {
+      const balanceBefore = await ethers.provider.getBalance(buyer.address);
+      const tx = await contract.connect(buyer).buyLand(1, { value: ETH(3) });
+      const receipt = await tx.wait();
+      const gasUsed = receipt.gasUsed * receipt.gasPrice;
+
+      const balanceAfter = await ethers.provider.getBalance(buyer.address);
+      // Expected balance difference: actual cost should be sale price (ETH(1)) + gasUsed
+      // So balanceBefore - balanceAfter = ETH(1) + gasUsed
+      expect(balanceBefore - balanceAfter).to.equal(ETH(1) + gasUsed);
     });
   });
 
@@ -608,6 +695,133 @@ describe("LandRegistry — Full Test Suite", function () {
       expect(Number(result.totalTransfers)).to.equal(2);
       expect(result.currentOwner).to.equal(buyer.address);
     });
+
+    it("7.7 getLandsByOwner returns correct list of owned land IDs", async () => {
+      await contract.connect(gov).registerLand(
+        10, owner1.address, "26.9,75.7", 300, "ipfs://hash10"
+      );
+      await contract.connect(gov).registerLand(
+        20, owner1.address, "26.8,75.8", 400, "ipfs://hash20"
+      );
+
+      const lands = await contract.getLandsByOwner(owner1.address);
+      expect(lands.length).to.equal(2);
+      expect(lands[0]).to.equal(10n);
+      expect(lands[1]).to.equal(20n);
+    });
+
+    it("7.8 getLandsByOwner updates correctly after land is purchased", async () => {
+      await contract.connect(gov).registerLand(
+        10, owner1.address, "26.9,75.7", 300, "ipfs://hash10"
+      );
+      await contract.connect(owner1).listForSale(10, ETH(1));
+
+      // Before purchase
+      expect((await contract.getLandsByOwner(owner1.address)).length).to.equal(1);
+      expect((await contract.getLandsByOwner(buyer.address)).length).to.equal(0);
+
+      // Purchase
+      await contract.connect(buyer).buyLand(10, { value: ETH(1) });
+
+      // After purchase
+      const owner1Lands = await contract.getLandsByOwner(owner1.address);
+      const buyerLands = await contract.getLandsByOwner(buyer.address);
+
+      expect(owner1Lands.length).to.equal(0);
+      expect(buyerLands.length).to.equal(1);
+      expect(buyerLands[0]).to.equal(10n);
+    });
+
+    it("7.9 getAllLands and getTotalLands track registrations correctly", async () => {
+      const initialCount = await contract.getTotalLands();
+      await contract.connect(gov).registerLand(
+        10, owner1.address, "26.9,75.7", 300, "ipfs://hash10"
+      );
+      await contract.connect(gov).registerLand(
+        20, owner2.address, "26.8,75.8", 400, "ipfs://hash20"
+      );
+
+      const finalCount = await contract.getTotalLands();
+      expect(finalCount - initialCount).to.equal(2n);
+
+      const allLands = await contract.getAllLands();
+      expect(allLands[allLands.length - 2]).to.equal(10n);
+      expect(allLands[allLands.length - 1]).to.equal(20n);
+    });
+
+    it("7.10 getForSaleLands updates list correctly on listing and cancellation", async () => {
+      await contract.connect(gov).registerLand(
+        10, owner1.address, "26.9,75.7", 300, "ipfs://hash10"
+      );
+      await contract.connect(gov).registerLand(
+        20, owner2.address, "26.8,75.8", 400, "ipfs://hash20"
+      );
+
+      // List both
+      await contract.connect(owner1).listForSale(10, ETH(1));
+      await contract.connect(owner2).listForSale(20, ETH(2));
+
+      let forSale = await contract.getForSaleLands();
+      expect(forSale.length).to.equal(2);
+
+      // Cancel one
+      await contract.connect(owner1).cancelListing(10);
+      forSale = await contract.getForSaleLands();
+      expect(forSale.length).to.equal(1);
+      expect(forSale[0]).to.equal(20n);
+    });
+
+    it("7.11 getForSaleLands updates correctly on purchase", async () => {
+      await contract.connect(gov).registerLand(
+        10, owner1.address, "26.9,75.7", 300, "ipfs://hash10"
+      );
+      await contract.connect(owner1).listForSale(10, ETH(1));
+
+      expect((await contract.getForSaleLands()).length).to.equal(1);
+
+      await contract.connect(buyer).buyLand(10, { value: ETH(1) });
+      expect((await contract.getForSaleLands()).length).to.equal(0);
+    });
+
+    it("7.12 getForSaleLands updates correctly on mortgage lien or dispute filing", async () => {
+      await contract.connect(gov).registerLand(
+        10, owner1.address, "26.9,75.7", 300, "ipfs://hash10"
+      );
+      await contract.connect(gov).registerLand(
+        20, owner2.address, "26.8,75.8", 400, "ipfs://hash20"
+      );
+
+      await contract.connect(owner1).listForSale(10, ETH(1));
+      await contract.connect(owner2).listForSale(20, ETH(2));
+
+      // Add lien on land 10
+      await contract.connect(bank).addLien(10);
+      let forSale = await contract.getForSaleLands();
+      expect(forSale.length).to.equal(1);
+      expect(forSale[0]).to.equal(20n);
+
+      // File dispute on land 20
+      await contract.connect(stranger).fileDispute(20, "ipfs://evidence");
+      forSale = await contract.getForSaleLands();
+      expect(forSale.length).to.equal(0);
+    });
+
+    it("7.13 getLandsByOwner updates correctly when dispute resolution transfers owner", async () => {
+      await contract.connect(gov).registerLand(
+        10, owner1.address, "26.9,75.7", 300, "ipfs://hash10"
+      );
+      await contract.connect(stranger).fileDispute(10, "ipfs://evidence");
+
+      expect((await contract.getLandsByOwner(owner1.address)).length).to.equal(1);
+      expect((await contract.getLandsByOwner(owner2.address)).length).to.equal(0);
+
+      // Resolve dispute by transferring to owner2
+      await contract.connect(gov).resolveDispute(10, owner2.address, "Fraud detected");
+
+      expect((await contract.getLandsByOwner(owner1.address)).length).to.equal(0);
+      expect((await contract.getLandsByOwner(owner2.address)).length).to.equal(1);
+      expect((await contract.getLandsByOwner(owner2.address))[0]).to.equal(10n);
+    });
   });
 
   // ═══════════════════════════════════════════
@@ -725,6 +939,27 @@ describe("LandRegistry — Full Test Suite", function () {
    
       expect(Number(land50.landId)).to.equal(50);
       expect(Number(land50.areaSqMeters)).to.equal(5000);
+    });
+
+    it("8.11 government can update document hash", async () => {
+      await expect(
+        contract.connect(gov).updateDocument(1, "ipfs://newDocHash")
+      ).to.not.be.reverted;
+
+      const land = await contract.getLandDetails(1);
+      expect(land.documentHash).to.equal("ipfs://newDocHash");
+    });
+
+    it("8.12 non-government cannot update document hash", async () => {
+      await expect(
+        contract.connect(stranger).updateDocument(1, "ipfs://attackerDocHash")
+      ).to.be.revertedWith("Only government can do this");
+    });
+
+    it("8.13 cannot update document hash for unregistered land", async () => {
+      await expect(
+        contract.connect(gov).updateDocument(999, "ipfs://newDocHash")
+      ).to.be.revertedWith("Land not found");
     });
   });
 });
