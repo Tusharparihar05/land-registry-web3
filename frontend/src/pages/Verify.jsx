@@ -10,9 +10,10 @@ import {
   parseTxError,
 } from '../utils/contract';
 import { getIPFSUrl } from '../utils/ipfs';
-import { verifyDocumentIntegrity } from '../utils/documentAnalyzer';
+import { verifyDocumentIntegrity, inspectPDFAuthenticity } from '../utils/documentAnalyzer';
 import MapPreview from '../components/MapPreview';
 import PageGuide from '../components/PageGuide';
+import QRVerifyBadge from '../components/QRVerifyBadge';
 
 export default function Verify({ setPage, initialLandId }) {
   const [landId, setLandId] = useState(initialLandId || '');
@@ -27,6 +28,7 @@ export default function Verify({ setPage, initialLandId }) {
   const [integrityFile, setIntegrityFile] = useState(null);
   const [integrityLoading, setIntegrityLoading] = useState(false);
   const [integrityResult, setIntegrityResult] = useState(null);
+  const [integrityPdfInfo, setIntegrityPdfInfo] = useState(null);
   const [dragOver, setDragOver] = useState(false);
 
   const [showTrust, setShowTrust] = useState(false);
@@ -44,6 +46,7 @@ export default function Verify({ setPage, initialLandId }) {
     setVerifyResult(null);
     setLandDetails(null);
     setIntegrityResult(null);
+    setIntegrityPdfInfo(null);
     setIntegrityFile(null);
 
     try {
@@ -91,9 +94,14 @@ export default function Verify({ setPage, initialLandId }) {
     setIntegrityFile(file);
     setIntegrityLoading(true);
     setIntegrityResult(null);
+    setIntegrityPdfInfo(null);
     try {
-      const result = await verifyDocumentIntegrity(file, landDetails.documentHash);
+      const [result, pdfInfo] = await Promise.all([
+        verifyDocumentIntegrity(file, landDetails.documentHash),
+        file.name.toLowerCase().endsWith('.pdf') ? inspectPDFAuthenticity(file) : Promise.resolve(null),
+      ]);
       setIntegrityResult(result);
+      setIntegrityPdfInfo(pdfInfo);
     } catch (err) {
       setIntegrityResult({ matches: false, message: 'Verification error: ' + err.message });
     }
@@ -210,37 +218,42 @@ export default function Verify({ setPage, initialLandId }) {
               </div>
             ) : (
               <>
-                {/* Printable Certificate Header */}
+                {/* Printable Certificate Header with Scannable QR Code */}
                 <div style={{
-                  borderBottom: '1px solid var(--border)', paddingBottom: 12, marginBottom: 16,
-                  display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10,
+                  borderBottom: '1px solid var(--border)', paddingBottom: 14, marginBottom: 16,
+                  display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 14,
                 }}>
-                  <div>
+                  <div style={{ flex: 1, minWidth: 220 }}>
                     <div style={{ fontSize: 10, fontWeight: 700, color: 'var(--text3)', letterSpacing: '1px' }}>
                       LANDCHAIN VERIFICATION CERTIFICATE
                     </div>
-                    <div style={{ fontSize: 18, fontFamily: 'var(--font-display)', color: 'var(--text)' }}>
+                    <div style={{ fontSize: 20, fontFamily: 'var(--font-display)', color: 'var(--text)', marginBottom: 8 }}>
                       {landDetails?.title || `Land Parcel #${verifiedId}`}
                     </div>
-                  </div>
-                  <div className="no-print" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    <button onClick={copyShareLink} className="btn btn-secondary" style={{ padding: '6px 12px', fontSize: 11.5 }}>
-                      {copiedLink ? '✅ Copied!' : '🔗 Share'}
-                    </button>
-                    <button onClick={() => window.print()} className="btn btn-secondary" style={{ padding: '6px 12px', fontSize: 11.5 }}>
-                      🖨️ Print
-                    </button>
-                    {setPage && (
-                      <button onClick={() => setPage('history', { id: verifiedId })} className="btn btn-secondary" style={{ padding: '6px 12px', fontSize: 11.5 }}>
-                        📜 History
+                    <div className="no-print" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      <button onClick={copyShareLink} className="btn btn-secondary" style={{ padding: '6px 12px', fontSize: 11.5 }}>
+                        {copiedLink ? '✅ Copied!' : '🔗 Share'}
                       </button>
-                    )}
-                    {setPage && (
-                      <button onClick={() => setPage('dispute', { id: verifiedId })} className="btn btn-secondary" style={{ padding: '6px 12px', fontSize: 11.5 }}>
-                        ⚖️ Dispute
+                      <button onClick={() => window.print()} className="btn btn-secondary" style={{ padding: '6px 12px', fontSize: 11.5 }}>
+                        🖨️ Print Certificate
                       </button>
-                    )}
+                      {setPage && (
+                        <button onClick={() => setPage('history', { id: verifiedId })} className="btn btn-secondary" style={{ padding: '6px 12px', fontSize: 11.5 }}>
+                          📜 History
+                        </button>
+                      )}
+                      {setPage && (
+                        <button onClick={() => setPage('dispute', { id: verifiedId })} className="btn btn-secondary" style={{ padding: '6px 12px', fontSize: 11.5 }}>
+                          ⚖️ Dispute
+                        </button>
+                      )}
+                    </div>
                   </div>
+                  <QRVerifyBadge
+                    url={`${window.location.origin}${window.location.pathname}#verify?id=${verifiedId}`}
+                    landId={verifiedId}
+                    size={88}
+                  />
                 </div>
 
                 {/* Status Banner */}
@@ -427,6 +440,20 @@ export default function Verify({ setPage, initialLandId }) {
                     {integrityResult.onChainHash && <button onClick={() => copyToClipboard(integrityResult.onChainHash)} style={{ border: '1px solid var(--border)', background: '#fff', borderRadius: 4, padding: '2px 6px', fontSize: 10 }}>📋</button>}
                   </div>
                 </div>
+                {integrityPdfInfo && (
+                  <div style={{
+                    marginTop: 10, fontSize: 11.5, color: 'var(--text2)',
+                    background: 'rgba(255,255,255,0.65)', borderRadius: 8, padding: '8px 10px',
+                  }}>
+                    <strong>PDF Signature Check:</strong>{' '}
+                    {integrityPdfInfo.hasDigitalSignature
+                      ? `🔏 Embedded PKI signature found${integrityPdfInfo.signatureFormat ? ` (${integrityPdfInfo.signatureFormat})` : ''}.`
+                      : 'No embedded PKI signature detected.'}
+                    {integrityPdfInfo.suspiciousEditor && (
+                      <span style={{ color: 'var(--red)', fontWeight: 600 }}> Editing tool metadata detected ({integrityPdfInfo.creator || integrityPdfInfo.producer}).</span>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           )}

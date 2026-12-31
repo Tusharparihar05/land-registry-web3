@@ -431,6 +431,114 @@ export const computeDocumentHash = async (file) => {
 };
 
 // ═══════════════════════════════════════════════════════════════════════════════
+// PDF AUTHENTICITY FORENSICS — Digital signature & editing-tool inspection
+// Runs 100% locally in the browser on raw PDF bytes (never leaves the device).
+// ═══════════════════════════════════════════════════════════════════════════════
+
+const EDITING_TOOLS = [
+  /photoshop/i,
+  /canva/i,
+  /gimp/i,
+  /illustrator/i,
+  /coreldraw/i,
+  /ilovepdf/i,
+  /smallpdf/i,
+  /sejda/i,
+  /pdfescape/i,
+  /foxit\s*phantom/i,
+  /paint/i,
+];
+
+const parsePdfDate = (raw) => {
+  if (!raw) return null;
+  const m = raw.match(/D:(\d{4})(\d{2})(\d{2})(\d{2})?(\d{2})?/);
+  if (!m) return null;
+  return `${m[1]}-${m[2]}-${m[3]}${m[4] ? ` ${m[4]}:${m[5] || '00'}` : ''}`;
+};
+
+/**
+ * Inspects a PDF file for embedded PKI digital signatures (/Type /Sig, /ByteRange),
+ * creator/producer metadata, editing software warnings, and creation vs modification dates.
+ * NOTE: Detects presence of signature dictionaries client-side; full X.509 certificate
+ * chain validation against a trusted CA (e.g. CCA India) requires a backend verifier.
+ */
+export const inspectPDFAuthenticity = async (file) => {
+  try {
+    if (!file || !file.name.toLowerCase().endsWith('.pdf')) {
+      return null;
+    }
+
+    const arrayBuffer = await file.arrayBuffer();
+    // Inspect up to first 2 MB + last 512 KB (PDF signatures/metadata live in headers/trailers)
+    const bytes = new Uint8Array(arrayBuffer);
+    const decoder = new TextDecoder('latin1');
+    let raw;
+    if (bytes.length > 2_500_000) {
+      raw =
+        decoder.decode(bytes.subarray(0, 2_000_000)) +
+        '\n' +
+        decoder.decode(bytes.subarray(bytes.length - 500_000));
+    } else {
+      raw = decoder.decode(bytes);
+    }
+
+    const hasSigType = /\/Type\s*\/Sig\b/.test(raw);
+    const hasByteRange = /\/ByteRange\s*\[\s*\d+\s+\d+\s+\d+\s+\d+\s*\]/.test(raw);
+    const hasSubFilter = /\/SubFilter\s*\/(adbe\.pkcs7\.[a-z]+|ETSI\.CAdES\.detached|ETSI\.RFC3161)/i.exec(raw);
+    const hasDigitalSignature = (hasSigType || Boolean(hasSubFilter)) && hasByteRange;
+
+    const producerMatch = raw.match(/\/Producer\s*\(([^()\\]{1,120})/);
+    const creatorMatch = raw.match(/\/Creator\s*\(([^()\\]{1,120})/);
+    const createdMatch = raw.match(/\/CreationDate\s*\(([^()]{4,40})\)/);
+    const modifiedMatch = raw.match(/\/ModDate\s*\(([^()]{4,40})\)/);
+
+    const producer = producerMatch ? producerMatch[1].trim() : null;
+    const creator = creatorMatch ? creatorMatch[1].trim() : null;
+    const creationDate = createdMatch ? parsePdfDate(createdMatch[1]) : null;
+    const modDate = modifiedMatch ? parsePdfDate(modifiedMatch[1]) : null;
+
+    const combinedMeta = `${producer || ''} ${creator || ''}`;
+    const editingToolMatch = EDITING_TOOLS.find((rx) => rx.test(combinedMeta));
+    const suspiciousEditor = Boolean(editingToolMatch);
+    const dateModifiedAfterCreation = Boolean(
+      creationDate && modDate && creationDate !== modDate
+    );
+
+    const warnings = [];
+    if (suspiciousEditor) {
+      warnings.push(`Editing/design tool detected in metadata (${creator || producer}).`);
+    }
+    if (dateModifiedAfterCreation) {
+      warnings.push(`PDF was modified after creation (created ${creationDate}, modified ${modDate}).`);
+    }
+    if (!hasDigitalSignature) {
+      warnings.push('No embedded PKI digital signature found — manual government verification recommended.');
+    }
+
+    return {
+      isPDF: true,
+      hasDigitalSignature,
+      signatureFormat: hasSubFilter ? hasSubFilter[1] : null,
+      producer,
+      creator,
+      creationDate,
+      modDate,
+      suspiciousEditor,
+      dateModifiedAfterCreation,
+      warnings,
+      verdict: hasDigitalSignature && !suspiciousEditor
+        ? 'signed'
+        : suspiciousEditor
+        ? 'warning'
+        : 'unsigned',
+    };
+  } catch (err) {
+    console.warn('PDF authenticity check skipped:', err);
+    return null;
+  }
+};
+
+// ═══════════════════════════════════════════════════════════════════════════════
 // MAIN ANALYSIS FUNCTION — the single entry point
 // ═══════════════════════════════════════════════════════════════════════════════
 
@@ -495,6 +603,11 @@ export const analyzeDocument = async (file, onProgress) => {
     if (onProgress) onProgress({ stage: 'hashing', message: 'Computing document fingerprint...' });
     const hash = await computeDocumentHash(file);
 
+    // Inspect PDF digital signature & editing metadata (if PDF)
+    const pdfForensics = fileName.endsWith('.pdf')
+      ? await inspectPDFAuthenticity(file)
+      : null;
+
     if (onProgress) onProgress({ stage: 'done', message: 'Analysis complete!' });
 
     return {
@@ -503,6 +616,7 @@ export const analyzeDocument = async (file, onProgress) => {
       confidence,
       hash,
       fileType,
+      pdfForensics,
       error: null,
     };
 

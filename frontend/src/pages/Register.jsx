@@ -12,7 +12,7 @@ import {
 } from '../utils/contract';
 import { uploadToIPFS, isIPFSConfigured } from '../utils/ipfs';
 import { analyzeDocument } from '../utils/documentAnalyzer';
-import { geocodeAddress, getUserLocation, reverseGeocode } from '../utils/location';
+import { geocodeAddress, getUserLocation, reverseGeocode, parseCoordinates, calculateDistance } from '../utils/location';
 import MapPreview from '../components/MapPreview';
 import PageGuide from '../components/PageGuide';
 
@@ -85,6 +85,8 @@ export default function Register({ setPage }) {
   const [govAddress, setGovAddress] = useState('');
   const [gpsLookupQuery, setGpsLookupQuery] = useState('');
   const [locatingGps, setLocatingGps] = useState(false);
+  const [existingLands, setExistingLands] = useState([]);
+  const [subdivisionConfirmed, setSubdivisionConfirmed] = useState(false);
   const fileInputRef = useRef(null);
 
   const ipfsReady = isIPFSConfigured();
@@ -97,10 +99,49 @@ export default function Register({ setPage }) {
       if (!mounted) return;
       if (addr) setWallet(addr);
       if (roles.government) setGovAddress(roles.government);
+      // Load existing parcels in background for duplicate GPS & deed hash fraud detection
+      try {
+        const contract = getReadContract();
+        const ids = await contract.getAllLands();
+        const rows = await Promise.all(
+          ids.map((id) => contract.getLandDetails(Number(id)).catch(() => null))
+        );
+        if (mounted) {
+          setExistingLands(
+            rows.filter(Boolean).map((l) => ({
+              landId: Number(l.landId),
+              title: l.title || `Land #${Number(l.landId)}`,
+              gps: l.gpsCoordinates,
+              docHash: l.documentHash,
+            }))
+          );
+        }
+      } catch {
+        // contract not reachable yet
+      }
     })();
     const off = onAccountChange((addr) => setWallet(addr || ''));
     return () => { mounted = false; off(); };
   }, []);
+
+  // Compute live fraud-guard checks (duplicate deed hash + duplicate/nearby GPS)
+  const duplicateDocMatch = form.docHash && form.docHash !== 'no-document'
+    ? existingLands.find((l) => l.docHash && l.docHash.toLowerCase() === form.docHash.trim().toLowerCase())
+    : null;
+
+  const newCoords = parseCoordinates(form.gps);
+  const nearbyGpsMatches = newCoords
+    ? existingLands
+        .map((l) => {
+          const c = parseCoordinates(l.gps);
+          if (!c) return null;
+          const distMeters = Math.round(calculateDistance(newCoords.lat, newCoords.lon, c.lat, c.lon) * 1000);
+          return distMeters <= 100 ? { ...l, distMeters } : null;
+        })
+        .filter(Boolean)
+        .sort((a, b) => a.distMeters - b.distMeters)
+    : [];
+  const exactPlotOverlap = nearbyGpsMatches.find((m) => m.distMeters <= 15) || null;
 
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
 
@@ -213,6 +254,12 @@ export default function Register({ setPage }) {
   const handleSubmit = async () => {
     if (landExistsWarning) {
       setStatus('❌ This Land ID is already registered on-chain. Choose another ID.'); return;
+    }
+    if (duplicateDocMatch) {
+      setStatus(`❌ Fraud Guard: This exact document hash is already registered under Land #${duplicateDocMatch.landId} (${duplicateDocMatch.title}). Duplicate deeds are blocked.`); return;
+    }
+    if (exactPlotOverlap && !subdivisionConfirmed) {
+      setStatus(`❌ Fraud Guard: GPS coordinates are only ${exactPlotOverlap.distMeters}m from Land #${exactPlotOverlap.landId}. Confirm subdivision below or correct the coordinates.`); return;
     }
     if (!form.landId || !form.ownerAddress || !form.gps || !form.area || !form.title) {
       setStatus('❌ Please fill in all required fields.'); return;
@@ -483,6 +530,49 @@ export default function Register({ setPage }) {
         {analysis && !analyzing && !analysis.error && (
           <div style={{ marginTop: 16 }}>
             <ConfidenceBadge confidence={analysis.confidence} />
+
+            {/* PDF Digital Signature & Metadata Forensics */}
+            {analysis.pdfForensics && (
+              <div style={{
+                marginTop: 12,
+                borderRadius: 10,
+                padding: '12px 16px',
+                fontSize: 12.5,
+                background: analysis.pdfForensics.verdict === 'signed'
+                  ? 'var(--green-bg)'
+                  : analysis.pdfForensics.verdict === 'warning'
+                  ? 'var(--red-bg)'
+                  : 'var(--gold-bg)',
+                border: `1px solid ${analysis.pdfForensics.verdict === 'signed'
+                  ? 'var(--green-border)'
+                  : analysis.pdfForensics.verdict === 'warning'
+                  ? 'var(--red-border)'
+                  : 'var(--gold-border)'}`,
+                color: analysis.pdfForensics.verdict === 'signed'
+                  ? 'var(--green)'
+                  : analysis.pdfForensics.verdict === 'warning'
+                  ? 'var(--red)'
+                  : 'var(--gold)',
+              }}>
+                <div style={{ fontWeight: 700, marginBottom: 4 }}>
+                  {analysis.pdfForensics.verdict === 'signed'
+                    ? `🔏 Embedded PKI Digital Signature Detected${analysis.pdfForensics.signatureFormat ? ` (${analysis.pdfForensics.signatureFormat})` : ''}`
+                    : analysis.pdfForensics.verdict === 'warning'
+                    ? '🚨 PDF Metadata Warning — Inspect Carefully!'
+                    : '⚠️ Unsigned PDF — Manual Government Verification Required'}
+                </div>
+                {analysis.pdfForensics.warnings.length > 0 && (
+                  <ul style={{ margin: '4px 0 0 18px', fontSize: 11.5, color: 'var(--text2)', lineHeight: 1.5 }}>
+                    {analysis.pdfForensics.warnings.map((w, i) => <li key={i}>{w}</li>)}
+                  </ul>
+                )}
+                {(analysis.pdfForensics.creator || analysis.pdfForensics.producer) && (
+                  <div style={{ fontSize: 11, color: 'var(--text3)', marginTop: 6 }}>
+                    Metadata: {[analysis.pdfForensics.creator, analysis.pdfForensics.producer].filter(Boolean).join(' · ')}
+                  </div>
+                )}
+              </div>
+            )}
             {analysis.hash && (
               <div style={{ marginTop: 12, background: 'var(--bg)', borderRadius: 8, padding: '10px 14px', display: 'flex', alignItems: 'center', gap: 8 }}>
                 <span style={{ fontSize: 12, color: 'var(--text2)', whiteSpace: 'nowrap' }}>CIDv0 Hash:</span>
@@ -558,7 +648,38 @@ export default function Register({ setPage }) {
             </button>
           </div>
           <input style={inputStyle} type="text" placeholder="26.9124, 75.7873"
-            value={form.gps} onChange={e => set('gps', e.target.value)} />
+            value={form.gps} onChange={e => { set('gps', e.target.value); setSubdivisionConfirmed(false); }} />
+          {exactPlotOverlap && (
+            <div style={{
+              marginTop: 10, padding: '12px 14px', borderRadius: 10, fontSize: 12.5,
+              background: 'var(--red-bg)', border: '1px solid var(--red-border)', color: 'var(--red)',
+            }}>
+              <div style={{ fontWeight: 700, marginBottom: 4 }}>
+                🚨 Fraud Guard: Only {exactPlotOverlap.distMeters}m from Land #{exactPlotOverlap.landId} ({exactPlotOverlap.title})
+              </div>
+              <div style={{ color: 'var(--text2)', fontSize: 12, marginBottom: 8 }}>
+                This may be a duplicate registration of the same plot.{' '}
+                {setPage && (
+                  <button type="button" onClick={() => setPage('verify', { id: String(exactPlotOverlap.landId) })}
+                    style={{ background: 'none', border: 'none', color: 'var(--blue)', fontWeight: 700, textDecoration: 'underline', cursor: 'pointer', padding: 0 }}>
+                    Inspect Land #{exactPlotOverlap.landId} ↗
+                  </button>
+                )}
+              </div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text)', cursor: 'pointer' }}>
+                <input type="checkbox" checked={subdivisionConfirmed} onChange={(e) => setSubdivisionConfirmed(e.target.checked)} />
+                I confirm this is a legitimate separate plot / subdivision.
+              </label>
+            </div>
+          )}
+          {!exactPlotOverlap && nearbyGpsMatches.length > 0 && (
+            <div style={{
+              marginTop: 10, padding: '10px 14px', borderRadius: 10, fontSize: 12,
+              background: 'var(--gold-bg)', border: '1px solid var(--gold-border)', color: 'var(--gold)',
+            }}>
+              ⚠️ Proximity notice: {nearbyGpsMatches[0].distMeters}m from existing Land #{nearbyGpsMatches[0].landId} ({nearbyGpsMatches[0].title}). Double-check boundaries.
+            </div>
+          )}
           <MapPreview gps={form.gps} height={200} label="Confirm Plot Location" />
         </Field>
 
@@ -568,8 +689,16 @@ export default function Register({ setPage }) {
         </Field>
 
         <Field label="Document Hash (IPFS / CIDv0)" hint="Auto-filled on upload above, or paste an existing IPFS CID manually.">
-          <input style={inputStyle} type="text" placeholder="Qm... (auto-filled on upload)"
+          <input style={{ ...inputStyle, borderColor: duplicateDocMatch ? 'var(--red)' : 'var(--border)' }} type="text" placeholder="Qm... / baf... (auto-filled on upload)"
             value={form.docHash} onChange={e => set('docHash', e.target.value)} />
+          {duplicateDocMatch && (
+            <div style={{
+              marginTop: 8, padding: '10px 14px', borderRadius: 10, fontSize: 12.5,
+              background: 'var(--red-bg)', border: '1px solid var(--red-border)', color: 'var(--red)', fontWeight: 600,
+            }}>
+              🚨 Fraud Guard: This exact document is already registered under Land #{duplicateDocMatch.landId} ({duplicateDocMatch.title}). Registration blocked.
+            </div>
+          )}
         </Field>
 
         {status && (

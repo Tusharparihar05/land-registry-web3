@@ -116,6 +116,12 @@ export default function App() {
             background: 'var(--accent-bg)', color: 'var(--accent)',
             padding: '2px 8px', borderRadius: 4, fontWeight: 600, fontSize: 10, letterSpacing: '0.5px',
           }}>{network.shortName.toUpperCase()}</span>
+          {network.isTestnet && (
+            <span style={{
+              background: 'var(--gold-bg)', color: 'var(--gold)',
+              padding: '2px 8px', borderRadius: 4, fontWeight: 700, fontSize: 10, letterSpacing: '0.4px',
+            }}>TESTNET · FREE TEST {network.symbol}</span>
+          )}
           <span>·</span>
           <span>Solidity</span>
           <span>·</span>
