@@ -10,10 +10,11 @@ Anyone can verify a land title, view its complete ownership history, inspect its
 
 | Item | Details |
 |---|---|
+| **Live App** | [https://land-registry-web3.vercel.app](https://land-registry-web3.vercel.app) |
 | **Network** | Polygon Amoy Testnet (`Chain ID: 80002`, currency: `POL`) |
 | **Smart Contract** | [`0x624ce74E25514b40DB236f4e89d53DD53506eb26`](https://amoy.polygonscan.com/address/0x624ce74E25514b40DB236f4e89d53DD53506eb26) |
 | **Public RPC** | `https://polygon-amoy-bor-rpc.publicnode.com` *(fallback RPCs built in)* |
-| **Frontend Host** | Vercel / Netlify *(Root Directory: `frontend`)* |
+| **Frontend Host** | Vercel *(auto-deploys on push to `main`, Root Directory: `frontend`)* |
 
 ---
 
